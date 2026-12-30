@@ -1,0 +1,89 @@
+name: Android APK and Release
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Build release APK/AAB (signed only when signing secrets are configured)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '17'
+  GRADLE_VERSION: '9.9.3'
+
+jobs:
+  build:
+    name: Build and test MiaouLink AI
+    runs-on: ubuntu-latest
+    env:
+      HAS_RELEASE_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Prepare release signing key (optional)
+        if: ${{ env.HAS_RELEASE_KEY != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/miaoulink-release.jks"
+          echo "MIAOULINK_KEYSTORE_FILE=$RUNNER_TEMP/miaoulink-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build release APK and AAB
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_release }}
+        env:
+          MIAOULINK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MIAOULINK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MIAOULINK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleRelease bundleRelease
+
+      - name: Collect build outputs
+        if: always()
+        run: |
+          mkdir -p artifacts
+          find app/build/outputs/apk -type f -name '*.apk' -exec cp {} artifacts/ \; 2>/dev/null || true
+          find app/build/outputs/bundle -type f -name '*.aab' -exec cp {} artifacts/ \; 2>/dev/null || true
+          cp app/build/outputs/apk/debug/app-debug.apk artifacts/ 2>/dev/null || true
+          ls -lah artifacts || true
+
+      - name: Upload APK and AAB artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiaouLinkAI-Android-${{ github.run_number }}
+          path: artifacts/*
+          if-no-files-found: warn
+          retention-days: 30
